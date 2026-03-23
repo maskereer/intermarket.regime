@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Regime Engine v17</title>
+
+<style>
+body {
+  background:#0b0f14;
+  color:#e6edf3;
+  font-family:Arial;
+}
+
+.container {
+  padding:15px;
+  display:flex;
+  flex-direction:column;
+  gap:15px;
+}
+
+.card {
+  background:#111821;
+  padding:15px;
+  border-radius:12px;
+  border:1px solid #1f2a36;
+}
+
+.big {
+  text-align:center;
+  font-size:18px;
+  font-weight:bold;
+}
+
+.title {
+  font-size:13px;
+  color:#7f8c8d;
+}
+
+canvas {
+  width:100%;
+  height:220px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+<div class="card" id="status">Loading...</div>
+
+<div class="card">
+<div class="title">TOP PAIR CHART</div>
+<canvas id="chart"></canvas>
+</div>
+
+<div class="card" id="ranking"></div>
+<div class="card" id="signal"></div>
+
+</div>
+
+<script>
+
+// ===== BTC =====
+async function fetchBTC(){
+  let r = await fetch("https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=120");
+  let d = await r.json();
+  return d.map(x=>parseFloat(x[4]));
+}
+
+// ===== YAHOO =====
+async function fetchYahoo(symbol){
+
+  try{
+
+    let proxy = "https://corsproxy.io/?";
+    let url = `https://query1.finance.yahoo.com/v8/finance/chart/${symbol}?range=3mo&interval=1d`;
+
+    let r = await fetch(proxy + encodeURIComponent(url));
+    let d = await r.json();
+
+    let closes = d.chart.result[0].indicators.quote[0].close;
+
+    return closes.filter(x=>x!=null);
+
+  }catch{
+    return null;
+  }
+
+}
+
+// ===== MATH =====
+
+function correlation(a,b){
+  let mA = a.reduce((x,y)=>x+y)/a.length;
+  let mB = b.reduce((x,y)=>x+y)/b.length;
+
+  let num=0,dA=0,dB=0;
+
+  for(let i=0;i<a.length;i++){
+    num+=(a[i]-mA)*(b[i]-mB);
+    dA+=(a[i]-mA)**2;
+    dB+=(b[i]-mB)**2;
+  }
+
+  return num/Math.sqrt(dA*dB);
+}
+
+function zScore(arr){
+  let m = arr.reduce((a,b)=>a+b)/arr.length;
+  let s = Math.sqrt(arr.map(x=>(x-m)**2).reduce((a,b)=>a+b)/arr.length);
+  return (arr[arr.length-1]-m)/s;
+}
+
+// ===== CHART =====
+
+function drawChart(data){
+  let c=document.getElementById("chart");
+  let ctx=c.getContext("2d");
+
+  ctx.clearRect(0,0,c.width,c.height);
+
+  let max=Math.max(...data);
+  let min=Math.min(...data);
+
+  ctx.beginPath();
+  ctx.strokeStyle="#00ff9c";
+  ctx.lineWidth=2;
+
+  data.forEach((v,i)=>{
+    let x=i*(c.width/data.length);
+    let y=c.height-((v-min)/(max-min))*c.height;
+
+    if(i===0) ctx.moveTo(x,y);
+    else ctx.lineTo(x,y);
+  });
+
+  ctx.stroke();
+}
+
+// ===== ENGINE =====
+
+async function run(){
+
+  document.getElementById("status").innerText="Fetching...";
+
+  let btc = await fetchBTC();
+
+  let assets = [
+    {name:"OIL", sym:"CL=F"},
+    {name:"GOLD", sym:"GC=F"},
+    {name:"SILVER", sym:"SI=F"},
+    {name:"NASDAQ", sym:"^IXIC"},
+    {name:"DXY", sym:"DX-Y.NYB"}
+  ];
+
+  let pairs = [];
+
+  for(let a of assets){
+
+    let data = await fetchYahoo(a.sym);
+    if(!data) continue;
+
+    let len = Math.min(btc.length, data.length);
+
+    let b = btc.slice(-len);
+    let d = data.slice(-len);
+
+    let spread = d.map((v,i)=>v - b[i]);
+
+    let corr = correlation(b,d);
+
+    if(Math.abs(corr) > 0.3){
+
+      let z = zScore(spread);
+      let score = Math.abs(z) * Math.abs(corr);
+
+      pairs.push({
+        name:a.name,
+        spread,
+        corr,
+        z,
+        score
+      });
+    }
+  }
+
+  if(pairs.length === 0){
+    document.getElementById("status").innerText="NO DATA";
+    return;
+  }
+
+  pairs.sort((a,b)=>b.score-a.score);
+
+  let top = pairs[0];
+
+  drawChart(top.spread);
+
+  document.getElementById("ranking").innerHTML =
+    pairs.map(p=>`
+      ${p.name} | Score:${p.score.toFixed(2)} | Z:${p.z.toFixed(2)} | Corr:${p.corr.toFixed(2)}<br>
+    `).join("");
+
+  let signal="WAIT";
+
+  if(Math.abs(top.z)>1.5) signal="PREPARE";
+  if(Math.abs(top.z)>2) signal="ENTER";
+
+  document.getElementById("signal").innerHTML = `
+    <div class="big">${top.name} vs BTC</div>
+    <div class="big">${signal}</div>
+    <div class="big">Z:${top.z.toFixed(2)} Corr:${top.corr.toFixed(2)}</div>
+  `;
+
+  document.getElementById("status").innerText="LIVE";
+
+}
+
+run();
+setInterval(run,60000);
+
+</script>
+
+</body>
+</html>
